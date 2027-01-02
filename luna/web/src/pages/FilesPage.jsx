@@ -46,6 +46,17 @@ import { KIND_ALBUM, canSeeLinks, capsHint, capsLabel, sharedItemAction, sharedI
 import { memberAccessRoots } from "../lib/shareTree.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
+import { whenIdleAndStill } from "../lib/whenStill.js";
+import { preloadFilePage } from "../lib/filePageLazy.js";
+import { driveSource, fileListKey } from "../lib/fileSource.jsx";
+import { recentsQuery } from "../lib/homeData.js";
+import {
+  prefetchDriveRoot,
+  prefetchTargetsSequentially,
+  rankDrivesForPrefetch,
+  rankGrantsForPrefetch,
+  savesData,
+} from "../lib/predictiveFileCache.js";
 
 // These sheets own large trees (the share roster, the protect flow, the format
 // preview) that nobody needs until they open them. Keep each mounted once it has
@@ -457,9 +468,23 @@ const AdoptedCard = memo(
  *   onShowProgress?: (drive: any) => void,
  *   onEncryption?: (drive: any) => void,
  *   onRescan?: (drive: any) => void,
+ *   onPrefetch?: (driveId: string, immediate: boolean) => void,
+ *   onCancelPrefetch?: () => void,
  * }} props
  */
-function AdoptedCard({ drive, showHealth, onEject, onRemove, onShare, onProtect, onShowProgress, onEncryption, onRescan }) {
+function AdoptedCard({
+  drive,
+  showHealth,
+  onEject,
+  onRemove,
+  onShare,
+  onProtect,
+  onShowProgress,
+  onEncryption,
+  onRescan,
+  onPrefetch,
+  onCancelPrefetch,
+}) {
   const location = useLocation();
   const cardRef = useRef(/** @type {HTMLDivElement | null} */ (null));
   const unopenable = isUnopenable(drive);
@@ -513,7 +538,16 @@ function AdoptedCard({ drive, showHealth, onEject, onRemove, onShare, onProtect,
       ? { label: "Show progress", onClick: () => onShowProgress(drive) }
       : null
     : ready
-      ? { label: "Open", to: `/files/${drive.id}` }
+      ? {
+        label: "Open",
+        to: `/files/${drive.id}`,
+        ...(onPrefetch ? {
+          onMouseEnter: () => onPrefetch(drive.id, false),
+          onMouseLeave: onCancelPrefetch,
+          onFocus: () => onPrefetch(drive.id, true),
+          onPointerDown: () => onPrefetch(drive.id, true),
+        } : {}),
+      }
       : null;
 
   return (
@@ -842,6 +876,70 @@ export default function FilesPage() {
   // encrypted drives have state "missing"). A drive being erased stays in the
   // main list, where its progress shows.
   const otherDrives = useMemo(() => drives.data || [], [drives.data]);
+  // Predictive root caching: warm the FilePage chunk and the top 3 recent
+  // (then display-order) drive roots once /files settles, plus hover/press
+  // intent on every ready drive or shared folder card.
+  const hoverPrefetchTimer = useRef(0);
+  const cancelHoverPrefetch = useCallback(() => {
+    window.clearTimeout(hoverPrefetchTimer.current);
+    hoverPrefetchTimer.current = 0;
+  }, []);
+  const scheduleIntentPrefetch = useCallback((driveId, path = "", immediate = false) => {
+    if (!driveId || savesData()) return;
+    cancelHoverPrefetch();
+    const run = () => {
+      preloadFilePage();
+      void prefetchDriveRoot(queryClient, driveId, path);
+    };
+    if (immediate) run();
+    else hoverPrefetchTimer.current = window.setTimeout(run, 60);
+  }, [cancelHoverPrefetch, queryClient]);
+  useEffect(() => cancelHoverPrefetch, [cancelHoverPrefetch]);
+  const prefetchAdminDrive = useCallback(
+    (driveId, immediate) => scheduleIntentPrefetch(driveId, "", immediate),
+    [scheduleIntentPrefetch],
+  );
+
+  // Subscribe reactively to server recents populated by AuthProvider/Home
+  // without issuing an extra /api/v1/me/recents request from /files itself.
+  const recents = useQuery({ ...recentsQuery(user?.username), enabled: false });
+  const serverRecents = recents.data;
+  const topPrefetchKey = useMemo(() => {
+    if (!user) return "";
+    if (user.role === "user") {
+      const ranked = rankGrantsForPrefetch(grants, driveById, {
+        username: user.username,
+        serverRecents: Array.isArray(serverRecents) ? serverRecents : undefined,
+      });
+      return ranked.length > 0
+        ? JSON.stringify(ranked.map((grant) => ({ driveId: grant.drive_id, path: grant.path || "" })))
+        : "";
+    }
+    const ranked = rankDrivesForPrefetch(otherDrives, {
+      username: user.username,
+      serverRecents: Array.isArray(serverRecents) ? serverRecents : undefined,
+    });
+    return ranked.length > 0
+      ? JSON.stringify(ranked.map((drive) => ({ driveId: drive.id, path: "" })))
+      : "";
+  }, [user, grants, driveById, otherDrives, serverRecents]);
+
+  useEffect(() => {
+    if (!topPrefetchKey || savesData()) return undefined;
+    /** @type {Array<{ driveId: string, path: string }>} */
+    const targets = JSON.parse(topPrefetchKey);
+    const controller = new AbortController();
+    const cancelIdle = whenIdleAndStill(
+      () => {
+        void prefetchTargetsSequentially(queryClient, targets, { signal: controller.signal });
+      },
+      { quietMs: 250, timeout: 1200 },
+    );
+    return () => {
+      cancelIdle();
+      controller.abort();
+    };
+  }, [topPrefetchKey, queryClient]);
   // Physical LUKS sticks whose container is closed: what we know is hardware,
   // not a drive label or whether the drive was added before.
   const lockedPhysical = useMemo(
@@ -854,11 +952,12 @@ export default function FilesPage() {
 
   const eject = useMutation({
     mutationFn: (/** @type {any} */ drive) => postJson(`/api/v1/drives/${drive.id}/eject`, {}),
-    onSuccess: () => {
+    onSuccess: (_data, drive) => {
       addToast({ type: "success", message: "Drive ejected. You can unplug it now." });
       setActionError(null);
       queryClient.invalidateQueries({ queryKey: ["drives"] });
       queryClient.invalidateQueries({ queryKey: ["drives-detected"] });
+      if (drive?.id) queryClient.invalidateQueries({ queryKey: fileListKey(driveSource, drive.id) });
     },
     onError: (err) => {
       haptic("error");
@@ -868,11 +967,12 @@ export default function FilesPage() {
 
   const remove = useMutation({
     mutationFn: (/** @type {any} */ drive) => postJson(`/api/v1/drives/${drive.id}/remove`, {}),
-    onSuccess: () => {
+    onSuccess: (_data, drive) => {
       addToast({ type: "success", message: "Drive removed." });
       setActionError(null);
       queryClient.invalidateQueries({ queryKey: ["drives"] });
       queryClient.invalidateQueries({ queryKey: ["drives-detected"] });
+      if (drive?.id) queryClient.invalidateQueries({ queryKey: fileListKey(driveSource, drive.id) });
     },
     onError: (err) => {
       haptic("error");
@@ -936,7 +1036,15 @@ export default function FilesPage() {
                 <div className="flex items-center gap-2">
                   {present && (
                   <Button size="sm" variant="primary" asChild>
-                    <Link to={sharedItemHref(grant)}>{sharedItemAction(grant)} <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" /></Link>
+                    <Link
+                      to={sharedItemHref(grant)}
+                      onMouseEnter={grant.is_file ? undefined : () => scheduleIntentPrefetch(grant.drive_id, grant.path || "", false)}
+                      onMouseLeave={grant.is_file ? undefined : cancelHoverPrefetch}
+                      onFocus={grant.is_file ? undefined : () => scheduleIntentPrefetch(grant.drive_id, grant.path || "", true)}
+                      onPointerDown={grant.is_file ? undefined : () => scheduleIntentPrefetch(grant.drive_id, grant.path || "", true)}
+                    >
+                      {sharedItemAction(grant)} <ArrowRight size={ICON_SIZE.sm} aria-hidden="true" />
+                    </Link>
                   </Button>
                   )}
                   {present && canSeeLinks(grant.caps) && (
@@ -1000,6 +1108,8 @@ export default function FilesPage() {
       onShowProgress={isAdmin ? showAdoptedProgress : undefined}
       onEncryption={isAdmin ? openEncryption : undefined}
       onRescan={isAdmin ? rescan.mutate : undefined}
+      onPrefetch={prefetchAdminDrive}
+      onCancelPrefetch={cancelHoverPrefetch}
     />
   );
 

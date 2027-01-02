@@ -925,6 +925,10 @@ export function fileListKey(source, driveId, path) {
   return path === undefined ? key : [...key, path];
 }
 
+export function fileListPreviewKey(source, driveId, path) {
+  return ["files", fileSourceScope(source, driveId), path, "preview"];
+}
+
 /** @type {import("react").Context<FileSource>} */
 const FileSourceContext = createContext(driveSource);
 

@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { useLocation, useNavigate } from "react-router-dom";
 import { STARTUP_TIMEOUT_MS, UNAUTHORIZED_EVENT, getJson, postJson } from "../lib/api";
 import { drivesQuery, prefetchHome } from "../lib/homeData";
+import { resetPredictiveCache } from "../lib/predictiveFileCache.js";
 
 const AuthContext = createContext(undefined);
 
@@ -114,6 +115,18 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
   // exactly what a Luna restarting after an update looks like. Nothing was
   // learned then: the previous state is kept and the other fields are null, so
   // callers must never read them as "no admin, no setup".
+  const userRef = useRef(user);
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  const clearSessionCache = useCallback(() => {
+    resetPredictiveCache(queryClient);
+    if (!queryClient) return;
+    void queryClient.cancelQueries();
+    queryClient.clear();
+  }, [queryClient]);
+
   const refresh = useCallback(async () => {
     // All three startup reads are independent; run them together so the boot
     // waits for one round trip instead of two. Each keeps its own failure
@@ -147,6 +160,12 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
       return { me: null, setup: null, hasAdmin: null, unreachable: true };
     }
 
+    const previousUserId = userRef.current?.id ?? null;
+    const nextUserId = !meFailed ? (me?.id ?? null) : previousUserId;
+    if (!meFailed && previousUserId !== null && previousUserId !== nextUserId) {
+      clearSessionCache();
+    }
+
     if (queryClient) {
       // Share the bootstrap answer with useConnectActive's query so the
       // Home and Settings do not ask /auth/status a second time.
@@ -169,7 +188,7 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
     const effectiveSetup = setupState || (!adminExists ? { setup_completed: false } : null);
     if (effectiveSetup) setSetup(effectiveSetup);
     return { me: me || null, setup: effectiveSetup, hasAdmin: adminExists, unreachable: false };
-  }, [queryClient]);
+  }, [queryClient, clearSessionCache]);
 
   // One startup bootstrap per mount, keyed by epoch so a StrictMode double
   // mount never applies a discarded run's redirects or state.
@@ -242,10 +261,6 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
   // if it did, drop the user so RequireAuth shows the sign-in form in place of
   // this page — the URL never moves, so every open tab keeps its place and
   // returns to it after signing in.
-  const userRef = useRef(user);
-  useEffect(() => {
-    userRef.current = user;
-  }, [user]);
   const checkingRef = useRef(false);
   useEffect(() => {
     async function onUnauthorized() {
@@ -254,6 +269,7 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
       try {
         const me = await getJson("/api/v1/auth/me");
         if (!me && userRef.current) {
+          clearSessionCache();
           setSessionEnded(true);
           setUser(null);
         }
@@ -265,15 +281,16 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
     }
     window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
     return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
-  }, []);
+  }, [clearSessionCache]);
 
   const login = useCallback(async (username, password) => {
     // Cookie session only — login JSON has no JWT. fetch uses credentials: include.
     const me = await postJson("/api/v1/auth/login", { username, password });
+    clearSessionCache();
     setSessionEnded(false);
     setUser(me);
     return me;
-  }, []);
+  }, [clearSessionCache]);
 
   const register = useCallback(async (username, displayName, password, deviceToken) => {
     const body = {
@@ -288,8 +305,9 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
 
   const logout = useCallback(async () => {
     try { await postJson("/api/v1/auth/logout", {}); } catch { /* session already gone */ }
+    clearSessionCache();
     setUser(null);
-  }, []);
+  }, [clearSessionCache]);
 
   // Drop the session in this tab without touching the URL, so RequireAuth
   // shows the sign-in form in place of the page you were on. Flows that end
@@ -297,9 +315,10 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
   // that restarts Luna) use this instead of bouncing to /login — every open
   // tab then keeps its place and comes back to it after signing in.
   const endSession = useCallback(() => {
+    clearSessionCache();
     setSessionEnded(false);
     setUser(null);
-  }, []);
+  }, [clearSessionCache]);
 
   // Stable between renders so consumers only update when auth state changes.
   const value = useMemo(

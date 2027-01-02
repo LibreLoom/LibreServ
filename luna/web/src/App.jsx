@@ -19,6 +19,7 @@ import useRecentItemsTracker from "./hooks/useRecentItemsTracker";
 import useFaviconColor from "./hooks/useFaviconColor.js";
 import { perfEndAfterPaint, perfStart } from "./lib/perf.js";
 import lazyWithPreload from "./lib/lazyWithPreload.js";
+import { FilePage } from "./lib/filePageLazy.js";
 import { whenIdleAndStill } from "./lib/whenStill.js";
 import { RefreshCw } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -27,7 +28,6 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 // usePreloadPages fetches the rest once the app is idle, and a preloaded page
 // then renders without a blank wait (see lazyWithPreload).
 const FilesPage = lazyWithPreload(() => import("./pages/FilesPage"));
-const FilePage = lazyWithPreload(() => import("./pages/FilePage"));
 const PhotosPage = lazyWithPreload(() => import("./pages/PhotosPage"));
 const SharedPage = lazyWithPreload(() => import("./pages/SharedPage"));
 const HomePage = lazyWithPreload(() => import("./pages/HomePage"));

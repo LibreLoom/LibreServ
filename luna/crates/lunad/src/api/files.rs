@@ -54,6 +54,12 @@ struct ListQuery {
 }
 
 #[derive(Deserialize)]
+struct FilesListQuery {
+    path: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
 struct ContentQuery {
     path: Option<String>,
     download: Option<String>,
@@ -154,12 +160,60 @@ pub(crate) async fn blocking<T: Send + 'static>(
     })
 }
 
+/// Zero-allocation case-insensitive comparison for sorting directory previews.
+fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut a_chars = a.chars().flat_map(char::to_lowercase);
+    let mut b_chars = b.chars().flat_map(char::to_lowercase);
+    loop {
+        match (a_chars.next(), b_chars.next()) {
+            (Some(ac), Some(bc)) => match ac.cmp(&bc) {
+                std::cmp::Ordering::Equal => continue,
+                ord => return ord,
+            },
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (None, None) => return std::cmp::Ordering::Equal,
+        }
+    }
+}
+
+fn cmp_preview_entry(a: &FileEntry, b: &FileEntry) -> std::cmp::Ordering {
+    let a_name = a.original_name.as_deref().unwrap_or(&a.name);
+    let b_name = b.original_name.as_deref().unwrap_or(&b.name);
+    a.hidden
+        .cmp(&b.hidden)
+        .then_with(|| (a.kind != "dir").cmp(&(b.kind != "dir")))
+        .then_with(|| cmp_ignore_case(a_name, b_name))
+        .then_with(|| a_name.cmp(b_name))
+}
+
+/// Caps a directory listing when a caller asks for a bounded preview (`?limit=N`).
+/// When truncation happens, visible entries stay ahead of dotfiles and folders
+/// stay first (matching the browser's default A-Z order), and `X-Luna-Truncated: 1`
+/// tells the client a full fetch is still needed when the user opens the folder.
+fn apply_list_limit(entries: &mut Vec<FileEntry>, limit: Option<usize>) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    let Some(max) = limit.filter(|&n| n > 0) else {
+        return headers;
+    };
+    if entries.len() > max {
+        entries.select_nth_unstable_by(max, cmp_preview_entry);
+        entries.truncate(max);
+        entries.sort_by(cmp_preview_entry);
+        headers.insert(
+            header::HeaderName::from_static("x-luna-truncated"),
+            header::HeaderValue::from_static("1"),
+        );
+    }
+    headers
+}
+
 async fn list(
     State(state): State<AppState>,
     Extension(user): Extension<crate::auth::CurrentUser>,
     Path(id): Path<String>,
-    Query(query): Query<ListQuery>,
-) -> Result<Json<Vec<FileEntry>>, (StatusCode, Json<Value>)> {
+    Query(query): Query<FilesListQuery>,
+) -> Result<(HeaderMap, Json<Vec<FileEntry>>), (StatusCode, Json<Value>)> {
     blocking(move || list_sync(state, user, id, query)).await
 }
 
@@ -175,11 +229,13 @@ fn list_sync(
     state: AppState,
     user: crate::auth::CurrentUser,
     id: String,
-    query: ListQuery,
-) -> Result<Json<Vec<FileEntry>>, (StatusCode, Json<Value>)> {
+    query: FilesListQuery,
+) -> Result<(HeaderMap, Json<Vec<FileEntry>>), (StatusCode, Json<Value>)> {
     let rel = request_path(&query.path.unwrap_or_default())?;
     if rel == files::TRASH_API_ALIAS || rel.starts_with(&format!("{}/", files::TRASH_API_ALIAS)) {
-        return list_trash_view(&state, &user, &id, &rel);
+        let Json(mut entries) = list_trash_view(&state, &user, &id, &rel)?;
+        let headers = apply_list_limit(&mut entries, query.limit);
+        return Ok((headers, Json(entries)));
     }
     check_inspect(&state, &user, &id, &rel)?;
     // Guest file-link parity: listing a file the member may read yields a
@@ -188,9 +244,11 @@ fn list_sync(
     if !rel.is_empty()
         && let Some(entry) = file_list_entry(&state, &user, &id, &rel)?
     {
-        return Ok(Json(vec![entry]));
+        return Ok((HeaderMap::new(), Json(vec![entry])));
     }
-    Ok(Json(visible_entries(&state, &user, &id, &rel)?))
+    let mut entries = visible_entries(&state, &user, &id, &rel)?;
+    let headers = apply_list_limit(&mut entries, query.limit);
+    Ok((headers, Json(entries)))
 }
 
 /// `list?path=<file>` on a file: a one-entry listing like the public share
@@ -2906,6 +2964,46 @@ mod disconnected_drive_tests {
             count, 1,
             "a disconnected drive is only temporarily unavailable"
         );
+    }
+
+    #[test]
+    fn apply_list_limit_truncates_visible_dirs_first_and_marks_header() {
+        let entry = |name: &str, kind: &str, hidden: bool| FileEntry {
+            name: name.to_string(),
+            kind: kind.to_string(),
+            size: 0,
+            modified: 0,
+            hidden,
+            saving: false,
+            save_failed: false,
+            original_name: None,
+            original_path: None,
+            link_target: None,
+            caps: String::new(),
+            private: false,
+            in_private: false,
+        };
+        let mut items = vec![
+            entry(".hidden-dir", "dir", true),
+            entry("z.txt", "file", false),
+            entry("b-dir", "dir", false),
+            entry("a.txt", "file", false),
+            entry("a-dir", "dir", false),
+        ];
+
+        let headers = apply_list_limit(&mut items, Some(10));
+        assert!(headers.get("x-luna-truncated").is_none());
+        assert_eq!(items.len(), 5);
+
+        let headers = apply_list_limit(&mut items, Some(3));
+        assert_eq!(
+            headers
+                .get("x-luna-truncated")
+                .and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
+        let names: Vec<&str> = items.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["a-dir", "b-dir", "a.txt"]);
     }
 }
 
