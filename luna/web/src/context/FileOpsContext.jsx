@@ -2,10 +2,10 @@
 // One file operation store per browser tab. It mounts above <Routes>, so route
 // changes never unmount it and /s/:token (outside AppShell) shares it.
 //
-// The runner engine (store.js, upload/job/request runners, fileSource.jsx) stays
-// out of the initial entry bundle: most page loads never start a file task. A
-// small proxy holds the empty state until the first task starts or sessionStorage
-// reports jobs that need resuming after a reload.
+// The fileOps store and its upload/job/request runners stay out of the initial
+// entry bundle: most page loads never start a file task. A small proxy holds
+// the empty state until the first task starts or sessionStorage reports jobs
+// that need resuming after a reload.
 
 import { createContext, useContext, useEffect, useRef, useSyncExternalStore } from "react";
 import PropTypes from "prop-types";
@@ -116,8 +116,8 @@ function createLazyFileOpsStore({ queryClient, addToast }) {
 
   function ensureLoaded() {
     if (destroyed || realStore || loadPromise) return;
-    loadPromise = import("../lib/fileOps/store.js").then(
-      ({ createFileOpsStore }) => {
+    loadPromise = import("../lib/fileOps/store.js")
+      .then(({ createFileOpsStore }) => {
         if (destroyed || !mounted) {
           if (!destroyed) loadPromise = null;
           pending.length = 0;
@@ -132,16 +132,20 @@ function createLazyFileOpsStore({ queryClient, addToast }) {
         realUnsub = created.subscribe(notify);
         syncGuards();
         const queued = pending.splice(0, pending.length);
-        try {
-          for (const run of queued) run(created);
-        } finally {
-          // Notify once even if queued was empty: createFileOpsStore may have
-          // restored persisted jobs from sessionStorage before we subscribed.
-          notify();
+        for (const run of queued) {
+          try {
+            run(created);
+          } catch (err) {
+            console.error(err);
+          }
         }
+        // Notify once even if queued was empty: createFileOpsStore may have
+        // restored persisted jobs from sessionStorage before we subscribed.
+        notify();
         return created;
-      },
-      () => {
+      })
+      .catch(() => {
+        if (realStore) return realStore;
         loadPromise = null;
         const hadWork = pending.length > 0;
         pending.length = 0;
@@ -153,8 +157,7 @@ function createLazyFileOpsStore({ queryClient, addToast }) {
           });
         }
         return null;
-      },
-    );
+      });
   }
 
   /** @param {(store: FileOpsStore) => string} fn @returns {string} */

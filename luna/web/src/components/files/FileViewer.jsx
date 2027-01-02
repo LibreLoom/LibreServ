@@ -301,6 +301,7 @@ export default function FileViewer({
       onOpenPath?.(targetPath);
     } catch (err) {
       if (request.signal.aborted) return;
+      request.abort();
       haptic("error");
       setError(apiErrorMessage(err, "Couldn't convert that file. Try again."));
     } finally {
