@@ -159,6 +159,9 @@ impl Predicate for ApiCompressionPredicate {
 pub fn compression_layer() -> CompressionLayer<ApiCompressionPredicate> {
     CompressionLayer::new()
         .gzip(true)
+        .no_br()
+        .no_deflate()
+        .no_zstd()
         .quality(CompressionLevel::Precise(4))
         .compress_when(ApiCompressionPredicate::new())
 }

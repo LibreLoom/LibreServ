@@ -227,16 +227,26 @@ pub fn handle_exact_conditional(
 /// the link before it knows what the link is, so it passes no path and the
 /// page must carry the respond policy itself: a form link may embed Stripe.
 pub fn handle_share_page(accept_br: bool, accept_gz: bool) -> Response<Body> {
-    serve("", Some(CSP_RESPOND), accept_br, accept_gz, None)
+    handle_share_page_conditional(accept_br, accept_gz, None)
 }
 
-/// [`handle_share_page`] with `If-None-Match` validation.
+/// [`handle_share_page`] with `If-None-Match` validation. Always includes
+/// `Accept` in `Vary` (alongside `Accept-Encoding` when precompressed siblings
+/// exist) because `/s/{token}` serves HTML or JSON/files at the same URL
+/// depending on the request's `Accept` header.
 pub fn handle_share_page_conditional(
     accept_br: bool,
     accept_gz: bool,
     if_none_match: Option<&str>,
 ) -> Response<Body> {
-    serve("", Some(CSP_RESPOND), accept_br, accept_gz, if_none_match)
+    let mut res = serve("", Some(CSP_RESPOND), accept_br, accept_gz, if_none_match);
+    let vary = if res.headers().contains_key(header::VARY) {
+        HeaderValue::from_static("Accept, Accept-Encoding")
+    } else {
+        HeaderValue::from_static("Accept")
+    };
+    res.headers_mut().insert(header::VARY, vary);
+    res
 }
 
 /// True when an `Accept-Encoding` value accepts `token`. An explicit entry
@@ -786,5 +796,31 @@ mod tests {
         assert_eq!(joined, "\"aaa\", \"bbb\"");
         assert!(super::if_none_match_matches(Some(&joined), "\"bbb\""));
         assert!(!super::if_none_match_matches(Some(&joined), "\"ccc\""));
+    }
+
+    #[test]
+    fn share_page_varies_on_accept_for_200_and_304() {
+        let has_precompressed = super::DIST.get_file("index.html.br").is_some()
+            || super::DIST.get_file("index.html.gz").is_some();
+        let expected_vary = if has_precompressed {
+            "Accept, Accept-Encoding"
+        } else {
+            "Accept"
+        };
+
+        let ok = super::handle_share_page_conditional(false, false, None);
+        assert_eq!(ok.status(), axum::http::StatusCode::OK);
+        assert_eq!(ok.headers().get("vary").unwrap(), expected_vary);
+        let etag = ok
+            .headers()
+            .get("etag")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+
+        let not_modified = super::handle_share_page_conditional(false, false, Some(&etag));
+        assert_eq!(not_modified.status(), axum::http::StatusCode::NOT_MODIFIED);
+        assert_eq!(not_modified.headers().get("vary").unwrap(), expected_vary);
     }
 }
