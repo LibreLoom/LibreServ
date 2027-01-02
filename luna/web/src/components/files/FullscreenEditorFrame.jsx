@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import PropTypes from "prop-types";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
@@ -567,6 +567,7 @@ export default function FullscreenEditorFrame({
 
   const savePrimary = saveReady && hasUnsaved;
   const saveColorMotion = useStateColorMotion(savePrimary);
+  const saveStatusId = useId();
   // Extra editor-only actions for the mobile overflow menu (hidden when empty).
   // An editor may pass null while it has no actions yet.
   const extraMenuItems = menuItems ?? [];
@@ -602,6 +603,11 @@ export default function FullscreenEditorFrame({
               data-slot="editor-frame"
               className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden surface-secondary md:flex-row"
             >
+              {canWrite ? (
+                <span id={saveStatusId} className="sr-only" aria-live="polite">
+                  {saveLabel}
+                </span>
+              ) : null}
               {isMdUp ? (
                 /* Desktop rail: the filename runs down the left edge like a
                    book spine; save/close controls pin to the bottom. The
@@ -658,6 +664,7 @@ export default function FullscreenEditorFrame({
                         disabled={!saveReady || !hasUnsaved}
                         onClick={() => void runSave()}
                         aria-label="Save"
+                        aria-describedby={saveStatusId}
                         tooltip={saveLabel}
                       >
                         <Save size={ICON_SIZE.xl} aria-hidden="true" />
@@ -751,6 +758,7 @@ export default function FullscreenEditorFrame({
                         disabled={!saveReady || !hasUnsaved}
                         onClick={() => void runSave()}
                         aria-label="Save"
+                        aria-describedby={saveStatusId}
                         tooltip={saveLabel}
                       >
                         <Save size={ICON_SIZE.lg} aria-hidden="true" />

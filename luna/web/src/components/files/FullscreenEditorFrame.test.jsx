@@ -80,11 +80,14 @@ describe("FullscreenEditorFrame mobile save status", () => {
     const saveButton = within(topbar()).getByRole("button", { name: "Save" });
     expect(saveButton).toBeDisabled();
     expect(saveButton).toHaveAttribute("data-variant", "ghost");
+    const status = document.getElementById(/** @type {string} */ (saveButton.getAttribute("aria-describedby")));
+    expect(status).toHaveTextContent("Saved");
 
     act(() => api.onRegisterSave(vi.fn(async () => true)));
     act(() => api.onSaveStateChange(true));
     expect(saveButton).toBeEnabled();
     expect(saveButton).toHaveAttribute("data-variant", "primary");
+    expect(status).toHaveTextContent("Unsaved");
 
     fireEvent.keyDown(document, { key: "Tab" });
     act(() => saveButton.focus());
