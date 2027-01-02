@@ -8,6 +8,7 @@ import { ShortcutsProvider } from "@libreloom/ui/context/ShortcutsContext.jsx";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import Toaster from "@libreloom/ui/components/common/Toaster.jsx";
 import FileBrowser from "./FileBrowser.jsx";
+import { driveSource, fileListPreviewKey } from "../../lib/fileSource.jsx";
 
 function stubListing(byPath, search = {}) {
   vi.stubGlobal(
@@ -2575,5 +2576,42 @@ describe("FileBrowser row click forwarding", () => {
 
     await userEvent.click(document.querySelector('[data-file-path="album"]'));
     expect(onPathChange).toHaveBeenCalledWith("album");
+  });
+
+  it("shows a fresh truncated root preview immediately and swaps to the full listing once loaded", async () => {
+    /** @type {(res: Response) => void} */
+    let resolveFull = () => {};
+    vi.stubGlobal("fetch", vi.fn(() => new Promise((resolve) => {
+      resolveFull = resolve;
+    })));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(fileListPreviewKey(driveSource, "d1", ""), [
+      { name: "PreviewFolder", kind: "dir", size: 0, hidden: false },
+    ]);
+
+    render(
+      <ToastProvider>
+        <ShortcutsProvider>
+          <QueryClientProvider client={client}>
+            <MemoryRouter>
+              <FileBrowser driveId="d1" driveLabel="Photos" />
+            </MemoryRouter>
+          </QueryClientProvider>
+        </ShortcutsProvider>
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("PreviewFolder")).toBeInTheDocument();
+
+    resolveFull(new Response(JSON.stringify([
+      { name: "PreviewFolder", kind: "dir", size: 0, hidden: false },
+      { name: "LoadedFile.txt", kind: "file", size: 42, hidden: false },
+    ]), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }));
+
+    expect(await screen.findByText("LoadedFile.txt")).toBeInTheDocument();
   });
 });

@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, ArrowRight, HardDrive, RefreshCw, Trash2 } from "lucide-react";
@@ -21,6 +21,7 @@ import usePageTitle from "../hooks/usePageTitle.js";
 import { useAuth } from "../context/AuthContext";
 import { CAP, hasCapOnDrive, memberWritableRoots } from "../lib/shareTree.js";
 import { isPresentDrive, isUnopenable } from "../lib/drives.js";
+import { recordRecentDrive } from "../lib/predictiveFileCache.js";
 import { DRIVE_POLL_MS } from "../hooks/detectedDrives.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
@@ -68,6 +69,14 @@ export default function FilePage() {
   // A disconnected (closed encrypted included), ejected or failed drive has its
   // own state; the file explorer never mounts for it.
   const browsable = drive != null && isPresentDrive(drive) && !unopenable;
+
+  // Remember which drives this person opens so /files prioritizes their roots
+  // in its predictive cache.
+  const username = user?.username;
+  useEffect(() => {
+    if (!browsable || !id || !username) return;
+    recordRecentDrive(username, id);
+  }, [browsable, id, username]);
 
   // Only an Admin sees a drive's health; a failing or worn drive still browses.
   const emptyDrive = useMemo(() => ({ id: id ?? "" }), [id]);
