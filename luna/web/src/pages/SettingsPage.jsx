@@ -116,11 +116,13 @@ export default function SettingsPage() {
   }, []);
 
   // Warm the other category chunks after the active category has committed,
-  // painted, and settled its queries, so the first tap on Devices, Users,
+  // painted, and settled its queries (or on the mobile Settings menu where no
+  // category panel is mounted yet), so the first tap on Devices, Users,
   // Security, or About does not suspend behind a spinner.
   useEffect(() => {
+    const categoryReady = (!isDesktop && !showMobileContent) || committedCategory === activeCategory;
     if (
-      committedCategory !== activeCategory
+      !categoryReady
       || (typeof navigator !== "undefined" && /** @type {any} */ (navigator).connection?.saveData)
     ) {
       return undefined;
@@ -130,7 +132,7 @@ export default function SettingsPage() {
       () => preloadCategoryComponents(allowedCategoryIds, activeCategory),
       { quietMs: 800, timeout: 2500 },
     );
-  }, [allowedCategoryIds, activeCategory, committedCategory, queryClient]);
+  }, [allowedCategoryIds, activeCategory, committedCategory, isDesktop, showMobileContent, queryClient]);
 
   const selectCategory = useCallback((category) => {
     setPendingHit(null);
