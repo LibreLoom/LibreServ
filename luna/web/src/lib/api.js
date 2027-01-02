@@ -515,7 +515,8 @@ export function clearEarlyBootstrapAuth() {
 }
 
 /**
- * Consume the early `/api/v1/drives?include=summary,health` fetch started by `index.html`, once.
+ * Consume the early `/api/v1/drives` fetch (with or without `?include=summary,health`)
+ * started by `index.html`, once.
  * @returns {Promise<Response> | null}
  */
 export function takeEarlyBootstrapDrives() {

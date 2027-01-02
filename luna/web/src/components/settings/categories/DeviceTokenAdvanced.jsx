@@ -108,7 +108,6 @@ export default function DeviceTokenAdvanced({ className = "" }) {
       setTokenInput("");
       queryClient.invalidateQueries({ queryKey: ["connect-status"] });
       queryClient.invalidateQueries({ queryKey: ["auth-status"] });
-      queryClient.removeQueries({ queryKey: ["connect-active"] });
     },
     onError: (err) => {
       haptic("error");
@@ -124,7 +123,6 @@ export default function DeviceTokenAdvanced({ className = "" }) {
       setRemoveError(null);
       queryClient.invalidateQueries({ queryKey: ["connect-status"] });
       queryClient.invalidateQueries({ queryKey: ["auth-status"] });
-      queryClient.removeQueries({ queryKey: ["connect-active"] });
     },
     onError: (err) => setRemoveError(apiErrorMessage(err, "Couldn't remove the device token. Try again.")),
   });

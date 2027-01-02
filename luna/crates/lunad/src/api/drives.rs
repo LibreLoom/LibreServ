@@ -278,7 +278,7 @@ async fn list(
                 json.device = String::new();
             }
             let index = out.len();
-            if ready_mounted && (include_summary || want_health) {
+            if ready_mounted && !json.formatting && (include_summary || want_health) {
                 let (can_list_root, grant_shortcuts, can_see_space) = if include_summary {
                     summary_access_for_drive(&user, &conn, &access_rows, &id)
                 } else {

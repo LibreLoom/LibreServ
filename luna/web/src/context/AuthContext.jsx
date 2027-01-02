@@ -295,17 +295,14 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
     if (!meFailed && !me) clearEarlyBootstrapDrives();
 
     if (queryClient) {
-      // Share the bootstrap answer with useConnectActive's query so Home and
-      // Settings do not ask /auth/status a second time.
-      if (authStatus != null) queryClient.setQueryData(["auth-status"], authStatus);
-      // Store connect_active under its own key only while signed in, and clear
-      // it when signed out so a stale signed-out false never leaks across login.
-      if (!meFailed) {
-        if (me?.username && connectActive !== null) {
-          queryClient.setQueryData(["connect-active"], connectActive);
-        } else {
-          queryClient.removeQueries({ queryKey: ["connect-active"] });
-        }
+      // Share the bootstrap answer with useConnectActive and useCanProtect so
+      // Home, Files, and Settings do not ask /auth/status a second time.
+      if (authStatus != null) {
+        const seededAuthStatus =
+          !meFailed && me?.username && typeof connectActive === "boolean" && typeof authStatus.connect_active !== "boolean"
+            ? { ...authStatus, connect_active: connectActive }
+            : authStatus;
+        queryClient.setQueryData(["auth-status"], seededAuthStatus);
       }
       // Known signed-in user on Home: ask for Home's data while its page
       // renders instead of after it (W1). Non-Home routes skip Home-only data.
@@ -434,13 +431,12 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
     // Cookie session only — login JSON has no JWT. fetch uses credentials: include.
     clearEarlyBootstrapAuth();
     clearEarlyBootstrapDrives();
-    queryClient?.removeQueries({ queryKey: ["connect-active"] });
     const me = await postJson("/api/v1/auth/login", { username, password });
     clearSessionCache();
     setSessionEnded(false);
     setUser(me);
     return me;
-  }, [clearSessionCache, queryClient]);
+  }, [clearSessionCache]);
 
   const register = useCallback(async (username, displayName, password, deviceToken) => {
     const body = {
@@ -456,11 +452,10 @@ export function AuthProvider({ children, queryClient = null, deferredBootstrapDe
   const logout = useCallback(async () => {
     clearEarlyBootstrapAuth();
     clearEarlyBootstrapDrives();
-    queryClient?.removeQueries({ queryKey: ["connect-active"] });
     try { await postJson("/api/v1/auth/logout", {}); } catch { /* session already gone */ }
     clearSessionCache();
     setUser(null);
-  }, [clearSessionCache, queryClient]);
+  }, [clearSessionCache]);
 
   // Drop the session in this tab without touching the URL, so RequireAuth
   // shows the sign-in form in place of the page you were on. Flows that end

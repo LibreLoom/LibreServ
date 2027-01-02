@@ -24,9 +24,9 @@
       })();
     </script>
     <script>
-      // Start the auth bootstrap (and drives on app routes) while the entry
-      // script downloads. Skipped in Vite dev (fake Luna installs after scripts
-      // load) and on guest share, invite, and state gallery routes.
+      // Start the auth bootstrap (and drives on routes that read them) while
+      // the entry script downloads. Skipped in Vite dev (fake Luna installs
+      // after scripts load) and on guest share, invite, and state gallery routes.
       (function () {
         try {
           if (typeof fetch !== "function") return;
@@ -37,8 +37,12 @@
           var opts = { credentials: "include", headers: { Accept: "application/json" } };
           var auth = fetch("/api/v1/auth/bootstrap", opts);
           auth.catch(function () {});
-          var isApp = p === "/" || p === "/files" || p.indexOf("/files/") === 0 || p === "/photos" || p === "/gallery" || p === "/shared" || p === "/settings";
-          var drives = isApp ? fetch("/api/v1/drives?include=summary,health", opts) : null;
+          var drivesUrl = (p === "/" || p === "/files")
+            ? "/api/v1/drives?include=summary,health"
+            : (p === "/photos" || p === "/gallery" || p.indexOf("/files/") === 0)
+              ? "/api/v1/drives"
+              : null;
+          var drives = drivesUrl ? fetch(drivesUrl, opts) : null;
           if (drives) drives.catch(function () {});
           window.__lunaEarlyBootstrap = { auth: auth, drives: drives };
         } catch (e) {}

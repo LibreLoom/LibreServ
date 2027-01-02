@@ -41,10 +41,12 @@ export function useDeviceTokenSet() {
   return Boolean(useAuthStatus().data?.device_token_set);
 }
 
+export const authStatusQueryOptions = {
+  queryKey: ["auth-status"],
+  queryFn: () => getJson("/api/v1/auth/status"),
+  staleTime: 60_000,
+};
+
 function useAuthStatus() {
-  return useQuery({
-    queryKey: ["auth-status"],
-    queryFn: () => getJson("/api/v1/auth/status"),
-    staleTime: 60_000,
-  });
+  return useQuery(authStatusQueryOptions);
 }

@@ -486,7 +486,7 @@ describe("AuthProvider combined bootstrap and route-scoped prefetch", () => {
     window.history.replaceState(null, "", "/");
   });
 
-  it("consumes early /api/v1/auth/bootstrap, seeds auth-status and connect-active, and skips Home prefetch on /files", async () => {
+  it("consumes early /api/v1/auth/bootstrap, seeds auth-status without touching connect-status, and skips Home prefetch on /files", async () => {
     window.history.replaceState(null, "", "/files");
     const fetchMock = vi.fn(async (url) => {
       const u = String(url);
@@ -524,7 +524,6 @@ describe("AuthProvider combined bootstrap and route-scoped prefetch", () => {
       connect_active: true,
       connect_state: "bound",
     });
-    expect(queryClient.getQueryData(["connect-active"])).toBe(true);
     expect(queryClient.getQueryData(["connect-status"])).toBeUndefined();
     const called = fetchMock.mock.calls.map(([url]) => String(url));
     expect(called.some((u) => u.includes("/api/v1/me/recents"))).toBe(false);
@@ -566,7 +565,7 @@ describe("AuthProvider combined bootstrap and route-scoped prefetch", () => {
     expect(await screen.findByText("USER ada")).toBeInTheDocument();
     const called = fetchMock.mock.calls.map(([url]) => String(url));
     expect(called.some((u) => u.endsWith("/api/v1/me/recents"))).toBe(true);
-    expect(queryClient.getQueryData(["connect-active"])).toBe(false);
+    expect(queryClient.getQueryData(["auth-status"])).toEqual({ has_admin: true, connect_active: false });
   });
 
   it("reuses early bootstrap across StrictMode double-mount without firing a second request", async () => {
@@ -607,10 +606,14 @@ describe("AuthProvider combined bootstrap and route-scoped prefetch", () => {
     const called = fetchMock.mock.calls.map(([url]) => String(url));
     expect(called.some((u) => u.includes("/api/v1/auth/bootstrap"))).toBe(false);
     expect(called.some((u) => u.includes("/api/v1/auth/me"))).toBe(false);
-    expect(queryClient.getQueryData(["connect-active"])).toBe(true);
+    expect(queryClient.getQueryData(["auth-status"])).toEqual({
+      has_admin: true,
+      connect_active: true,
+      connect_state: "bound",
+    });
   });
 
-  it("does not seed connect-active when signed out and clears it on endSession", async () => {
+  it("preserves auth_status.connect_active when signed out instead of overwriting with false", async () => {
     window.history.replaceState(null, "", "/login");
     vi.stubGlobal("fetch", vi.fn(async (url) => {
       if (String(url).endsWith("/api/v1/auth/bootstrap")) {
@@ -624,7 +627,6 @@ describe("AuthProvider combined bootstrap and route-scoped prefetch", () => {
       return json({}, 404);
     }));
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    queryClient.setQueryData(["connect-active"], true);
 
     function Probe() {
       const { loading, user } = useAuth();
@@ -640,7 +642,7 @@ describe("AuthProvider combined bootstrap and route-scoped prefetch", () => {
     );
 
     expect(await screen.findByText("SIGNED OUT")).toBeInTheDocument();
-    expect(queryClient.getQueryData(["connect-active"])).toBeUndefined();
+    expect(queryClient.getQueryData(["auth-status"])).toEqual({ has_admin: true, connect_active: true });
   });
 
   it("treats a bootstrap TimeoutError as unreachable without falling back to the 3 legacy routes", async () => {
