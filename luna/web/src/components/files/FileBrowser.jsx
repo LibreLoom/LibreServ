@@ -127,14 +127,6 @@ import { canOpenRow, displayNameOf, forwardRowClick, useIsSmUp } from "./fileRow
 import PrivateBadge from "../private/PrivateBadge.jsx";
 import { PropertiesButton } from "./PropertiesButton.jsx";
 import lazyWithPreload from "../../lib/lazyWithPreload.js";
-
-const PropertiesSheet = lazyWithPreload(() => import("./PropertiesSheet.jsx"));
-
-const sheetFallback = (
-  <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center">
-    <Spinner decorative />
-  </div>
-);
 import {
   fileHref as defaultFileHref,
   folderHref as defaultFolderHref,
@@ -145,6 +137,14 @@ import {
   TRASH_PATH,
 } from "../../lib/paths.js";
 import { pathContains, pathKey } from "../../lib/shareTree.js";
+
+const PropertiesSheet = lazyWithPreload(() => import("./PropertiesSheet.jsx"));
+
+const sheetFallback = (
+  <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center">
+    <Spinner decorative />
+  </div>
+);
 
 /** Card `p-5` on each side — folder chrome must fit inside the padded area. */
 const FOLDER_CARD_PAD_X = 40;

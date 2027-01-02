@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { ChevronDown, FolderPlus, Plus } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -8,6 +8,7 @@ import { createUseCounts, orderCreateKinds } from "../../lib/createUsage.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
+import ToastContext from "@libreloom/ui/context/ToastContext.jsx";
 
 /** @type {import("../../lib/createKinds.js").CreateKind[]} */
 const EMPTY_KINDS = [];
@@ -66,6 +67,7 @@ function loadCreateKinds() {
  */
 export default function NewItemMenu({ onPick, ids, allowPrivate = false, surface = "secondary" }) {
   const folderOnly = Boolean(ids && ids.length === 1 && ids[0] === "folder");
+  const toast = useContext(ToastContext);
   const [kindsModule, setKindsModule] = useState(() => cachedKindsModule);
   const [open, setOpen] = useState(false);
   const [counts, setCounts] = useState(() => createUseCounts());
@@ -115,8 +117,14 @@ export default function NewItemMenu({ onPick, ids, allowPrivate = false, surface
       })
       .catch(() => {
         openingRef.current = false;
+        if (!mountedRef.current) return;
+        toast?.addToast({
+          type: "error",
+          message: "Couldn't open the new item menu.",
+          description: "Check your connection and try again.",
+        });
       });
-  }, [ids, allowPrivate, onPick]);
+  }, [ids, allowPrivate, onPick, toast]);
 
   function pickKind(kind) {
     haptic("selection");
